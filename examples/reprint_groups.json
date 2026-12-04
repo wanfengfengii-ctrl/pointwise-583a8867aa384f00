@@ -1,0 +1,15 @@
+{
+  "plates": [
+    {"plate_id":"P","pattern":"芦苇轮廓","origin":[10,20],"marks":[{"name":"u","x":1,"y":2},{"name":"v","x":4,"y":2}]},
+    {"plate_id":"S","pattern":"水面蓝","origin":[8,20],"marks":[{"name":"u","x":3,"y":2},{"name":"v","x":6,"y":2}]},
+    {"plate_id":"T","pattern":"水面青","origin":[7,19],"marks":[{"name":"v","x":7,"y":3},{"name":"u","x":4,"y":3}]},
+    {"plate_id":"V","pattern":"水面绿","origin":[9,21],"marks":[{"name":"u","x":2,"y":1},{"name":"v","x":5,"y":1}]},
+    {"plate_id":"W","pattern":"水面灰","origin":[11,20],"marks":[{"name":"u","x":0,"y":2},{"name":"v","x":3,"y":2}]}
+  ],
+  "screens": [{"screen_id":"t-1","plate_id":"T"},{"screen_id":"v-1","plate_id":"V"},{"screen_id":"w-1","plate_id":"W"}],
+  "cases": {
+    "contested": {"A-01":["T","V"],"A-02":["T","W"],"A-03":["V","W"]},
+    "independent": {"A-01":["T","V"],"A-02":["W"],"A-03":["T","V"]},
+    "impossible": {"A-01":["T","V"],"A-02":["W"],"A-03":["W"]}
+  }
+}

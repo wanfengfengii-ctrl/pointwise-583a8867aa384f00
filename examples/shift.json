@@ -1,0 +1,14 @@
+{
+  "shift_id": "hewan-card-shift-1",
+  "plates": [
+    {"plate_id":"P","pattern":"芦苇轮廓","origin":[10,20],"marks":[{"name":"u","x":1,"y":2},{"name":"v","x":4,"y":2}]},
+    {"plate_id":"S","pattern":"水面蓝","origin":[8,20],"marks":[{"name":"u","x":3,"y":2},{"name":"v","x":6,"y":2}]},
+    {"plate_id":"T","pattern":"水面青","origin":[7,19],"marks":[{"name":"v","x":7,"y":3},{"name":"u","x":4,"y":3}]},
+    {"plate_id":"Q","pattern":"芦苇轮廓","origin":[10,20],"marks":[{"name":"u","x":2,"y":2},{"name":"v","x":5,"y":2}]},
+    {"plate_id":"U","pattern":"水面灰","origin":[12,18],"marks":[{"name":"u","x":0,"y":4},{"name":"v","x":3,"y":4}]}
+  ],
+  "jobs": [
+    {"paper_id":"A-01","first_plate":"P","second_plate":"S"},
+    {"paper_id":"B-01","first_plate":"Q","second_plate":"U"}
+  ]
+}
