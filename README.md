@@ -44,9 +44,16 @@ P 的纸面原点为 (10,20)，局部 u=(1,2)、v=(4,2)。S 的原点为 (8,20)�
 | I5 | `GET /api/papers/<paper>/imprints` | 按实压序次读取原纸事实。 |
 | I6 | `POST /papers/<paper>/inspect`、`POST /api/papers/<paper>/inspect` | 签存验收件。先前已签时返回同一件。 |
 | I6 | `GET /acceptances/<number>`、`GET /api/acceptances/<number>` | 读取固定件，包含 `acceptance_id,paper_id,lineage`。每笔出处包括序次、版号、操作号及原执。 |
+| R1 | `POST /api/reprints` | 三纸补印开组：`operation_id,paper_ids,outside_paper_id,screens`。冻结各纸替代资格与首压套准，排不齐返回 409，三纸照普通流程。成功返回组状态与可交外桌的 `grant`。 |
+| R1 | `GET /api/reprints/<group>` | 内台返回 `group_id,rule,grant,papers,outside_receipt,unreturned_screen_ids`；外桌返回装单组状态与本台原执。 |
+| R2 | `POST /api/reprints/load` | 外桌以独立库装入完整 `grant` 领件，断联后仍可办理。 |
+| R3 | `POST /api/reprints/<group>/press` | 内台或外桌实压：`operation_id,paper_id,screen_id`。外桌任一获准实物可落印一次；内台实压须保住外桌每种尚可能结果下的齐套资格。 |
+| R4 | `POST /api/reprints/<group>/receive` | 内台核回外桌原执 `receipt`，按原纸、实际用版和原执落库第二笔实压。 |
+| R4 | `POST /api/reprints/<group>/return` | 内台点收余版实物 `screen_ids`，齐件后未用版才可重用；串用、漏报、以已用版充余版返回 409。 |
+| R5 | `GET /api/reprints/<group>/operations/<operation>` | 按本桌操作号查回 `committed/pending/not_committed`；两桌分别认本桌操作号。 |
 
 I4 每笔首次受理在 SQLite 写事务中核实同纸进度和正式用版。停用使用相同的写入顺序。停用先完成时旧版无法首次落印，落印先完成时可凭原号同参复领。相同操作号在办理中或已有原执时改参会被拒绝。实压记录和原执原子提交。工作台按一份数据库运行一个服务实例，实例记录尚在受理中的操作，已落盘事实供重开查回。
 
 `200` 表示读取、复领或实压成功，`201` 表示登记、发单或验收签存，`202` 表示仍待查。`400` 表示输入格式有误，`404` 表示所查实体不存在，`409` 表示业务条件不满足或原号归属冲突。失效的实压表单返回本纸工作页。存储失败后可按原号查回确定结果。欠印或不相容的纸没有新验收件，齐套后可再次办理。
 
-完整回归使用真实本机 HTTP、临时数据库和实际表单。`tests/test_proof_flow.py` 检查计算、发单、冲突和重复初始化。`tests/test_press_flow.py` 检查双版次序、失答前后、并行待查、原号冲突、停版先后及实际套准。`tests/test_inspection_flow.py` 检查欠印复验、逆字典序实用版出处和固定件重开领取。
+完整回归使用真实本机 HTTP、临时数据库和实际表单。`tests/test_proof_flow.py` 检查计算、发单、冲突和重复初始化。`tests/test_press_flow.py` 检查双版次序、失答前后、并行待查、原号冲突、停版先后及实际套准。`tests/test_inspection_flow.py` 检查欠印复验、逆字典序实用版出处和固定件重开领取。`tests/test_reprint_flow.py` 检查三纸补印开组、外桌独立装单与断联查回、安全实压、原执核回、余版点收、固定件 `screen_id` 及 400/404/409 边界。`reprint_fixture.py verify` 先跑完整原回归，再演练三个补印样例并演示一次完整交接与验收。

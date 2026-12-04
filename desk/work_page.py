@@ -78,6 +78,39 @@ def _show_inspection(paper_id: str):
             '<button>核收这张原纸</button></form>')
 
 
+def _reprint_panel(db: Connection, paper_id: str) -> str:
+    from reprint.groups import get_paper_group_id, get_group_status
+
+    group_id = get_paper_group_id(db, paper_id)
+    if group_id is None:
+        facts = read_imprints(db, paper_id)
+        if len(facts) == 1 and facts[0].request.sequence == 1:
+            return ('<section data-reprint-entry><h2>补印交接</h2>'
+                    '<p>本纸仅有首压，可在补印交接页为三张原纸开补印组。</p>'
+                    '<p><a href="/reprints">前往补印交接开组</a></p></section>')
+        return ''
+    status = get_group_status(db, group_id)
+    paper = next(item for item in status['papers'] if item['paper_id'] == paper_id)
+    grant = status['grant']
+    grant_items = ''.join(
+        f'<li>{escape(screen["screen_id"])} · 色版 {escape(screen["plate_id"])}</li>'
+        for screen in grant['screens'])
+    available = '、'.join(escape(item) for item in paper['available_screen_ids']) or '—'
+    reason = escape(paper['reason']) if paper['reason'] else '当前可办'
+    outside = ('外桌原执已核回：' + escape(status['outside_receipt']['receipt_id'])
+               if status['outside_receipt'] else '外桌原执待核')
+    return (
+        '<section data-reprint-group="' + escape(group_id, quote=True) + '"><h2>补印交接</h2>'
+        f'<p>所属补印组：<a href="/reprints/{escape(group_id, quote=True)}">{escape(group_id)}</a></p>'
+        f'<p data-rule>{escape(status["rule"])}</p>'
+        f'<p>本纸当前获准实物：{available}</p><p>挡办说明：{reason}</p>'
+        f'<p>{outside}</p><p>待点收余版：'
+        + ('、'.join(escape(item) for item in status['unreturned_screen_ids']) or '无')
+        + '</p><h3>领件获准网版（外桌纸 ' + escape(grant['paper_id']) + '）</h3>'
+        f'<ul>{grant_items}</ul></section>'
+    )
+
+
 def get_work_page(db: Connection, active: InFlightOperations, paper_id: str,
                   previous: ImprintRequest | None = None, *, notice: str = '',
                   status_code: int = 200) -> WorkPage:
@@ -97,6 +130,7 @@ def get_work_page(db: Connection, active: InFlightOperations, paper_id: str,
 
     facts = read_imprints(db, paper_id)
     inspection = ''
+    reprint_panel = _reprint_panel(db, paper_id)
     if resume and resume.receipt:
         receipt = escape(resume.receipt.receipt_id, quote=True)
         operation = escape(resume.form.request.operation_id)
@@ -112,6 +146,9 @@ def get_work_page(db: Connection, active: InFlightOperations, paper_id: str,
     elif [fact.request.sequence for fact in facts] == [1, 2]:
         state, actions = 'complete', '<p>双版实压齐套。</p>'
         inspection = _show_inspection(paper_id)
+    elif _reprint_panel_belongs(db, paper_id):
+        state = 'blocked'
+        actions = '<p>该纸已入补印组，旧入口不再新办普通二压，请到补印交接页办理。</p>'
     else:
         sequence, choices, reasons = _eligible_choices(db, job, facts)
         state = 'ready' if choices else 'blocked'
@@ -126,7 +163,14 @@ def get_work_page(db: Connection, active: InFlightOperations, paper_id: str,
         paper=escape(paper_id, quote=True), first=escape(job.first_plate),
         second=escape(job.second_plate), state=state, feedback=''.join(feedback),
         facts=_show_facts(facts), actions=actions, inspection=inspection,
+        reprint=reprint_panel,
     ))
+
+
+def _reprint_panel_belongs(db: Connection, paper_id: str) -> bool:
+    from reprint.groups import get_paper_group_id
+
+    return get_paper_group_id(db, paper_id) is not None
 
 
 def post_work_action(db: Connection, active: InFlightOperations, paper_id: str,

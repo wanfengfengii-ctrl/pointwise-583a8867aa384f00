@@ -1,5 +1,5 @@
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from sqlite3 import Connection
 
 from inspection.check import check_paper
@@ -15,13 +15,17 @@ class Acceptance:
 
     def as_dict(self):
         return {'acceptance_id': self.acceptance_id, 'paper_id': self.paper_id,
-                'lineage': [asdict(item) for item in self.lineage]}
+                'lineage': [item.as_dict() for item in self.lineage]}
 
     @classmethod
     def from_snapshot(cls, snapshot: str):
         value = json.loads(snapshot)
-        return cls(value['acceptance_id'], value['paper_id'],
-                   tuple(PlateLineage(**entry) for entry in value['lineage']))
+        lineage = tuple(
+            PlateLineage(entry['sequence'], entry['plate_id'], entry['operation_id'],
+                         entry['receipt_id'], entry.get('screen_id'))
+            for entry in value['lineage']
+        )
+        return cls(value['acceptance_id'], value['paper_id'], lineage)
 
 
 def seal_paper(db: Connection, paper_id: str) -> Acceptance:

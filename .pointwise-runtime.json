@@ -22,8 +22,7 @@
   "demo": [
     "python3.11",
     "-B",
-    "-m",
-    "desk.server",
-    "demo"
+    "reprint_fixture.py",
+    "reprint-demo"
   ]
 }

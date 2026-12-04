@@ -130,10 +130,72 @@ def fixture_smoke():
             print(json.dumps({"case": case, "inside": observed, "outside": "empty"}, ensure_ascii=False))
 
 
+def _first_operation(desk, paper):
+    facts = desk.expect(200, f'/api/papers/{paper}/imprints')['imprints']
+    return facts[0]['operation_id']
+
+
+def reprint_demo():
+    """在内台与外桌两个临时库上演示一次完整补印交接与验收取件。"""
+    with exercise('contested') as (inside, outside, opening):
+        opened = inside.expect(201, '/api/reprints', opening)
+        group = opened['group_id']
+        grant = opened['grant']
+        print('开组', json.dumps({'group_id': group, 'rule': opened['rule'],
+                                  'grant_screens': [s['screen_id'] for s in grant['screens']]},
+                                 ensure_ascii=False))
+        loaded = outside.expect(201, '/api/reprints/load',
+                                {'operation_id': 'demo-load', 'grant': grant})
+        print('外桌装单', sorted(loaded['available_screen_ids']))
+        # 外桌发出实压后丢弃响应，重开后按原号查回。
+        outside.request(f'/api/reprints/{group}/press',
+                        {'operation_id': 'demo-outside-press', 'paper_id': 'A-01',
+                         'screen_id': 't-1'}, discard=True)
+        outside.restart()
+        lookup = outside.expect(200, f'/api/reprints/{group}/operations/demo-outside-press')
+        receipt = lookup['response']
+        print('外桌断联查回原执', receipt['receipt_id'], receipt['screen_id'])
+        confirmed = inside.expect(
+            200, f'/api/reprints/{group}/receive',
+            {'operation_id': 'demo-receive', 'receipt': receipt})
+        print('内台核回原执', confirmed['receipt_id'], '保留外桌操作号', confirmed['operation_id'])
+        inside.expect(200, f'/api/reprints/{group}/return',
+                      {'operation_id': 'demo-return', 'screen_ids': ['v-1']})
+        inside.expect(200, f'/api/reprints/{group}/press',
+                      {'operation_id': 'demo-inside-w', 'paper_id': 'A-02', 'screen_id': 'w-1'})
+        inside.expect(200, f'/api/reprints/{group}/press',
+                      {'operation_id': 'demo-inside-v', 'paper_id': 'A-03', 'screen_id': 'v-1'})
+        inside.restart()
+        archived = []
+        for paper in ('A-01', 'A-02', 'A-03'):
+            sealed = inside.expect(201, f'/api/papers/{paper}/inspect', {})
+            fixed = inside.expect(200, '/api/acceptances/' + sealed['acceptance_id'])
+            archived.append([paper, [[item['sequence'], item['plate_id'],
+                                      item.get('screen_id'), item['operation_id']]
+                                     for item in fixed['lineage']]])
+        scenario = {
+            'case_id': 'V5.reprint_handover',
+            'input': opening,
+            'expected': [
+                ['A-01', [[1, 'P', None, _first_operation(inside, 'A-01')],
+                          [2, 'T', 't-1', 'demo-outside-press']]],
+                ['A-02', [[1, 'P', None, _first_operation(inside, 'A-02')],
+                          [2, 'W', 'w-1', 'demo-inside-w']]],
+                ['A-03', [[1, 'P', None, _first_operation(inside, 'A-03')],
+                          [2, 'V', 'v-1', 'demo-inside-v']]],
+            ],
+            'actual': archived,
+            'code_paths': ['reprint/groups.py', 'reprint/outside.py', 'inspection/seal.py'],
+            'oracle': '外桌实压 t-1，核回后点收余版 v-1，内台再以 w-1、v-1 补齐乙、丙两纸。',
+        }
+        print('POINTWISE_SCENARIO ' + json.dumps(scenario, ensure_ascii=False))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="补印样例与工作台")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("verify")
+    commands.add_parser("reprint-demo")
     web = commands.add_parser("serve")
     web.add_argument("--host", default=HOST, choices=[HOST])
     web.add_argument("--port", type=int, default=8000)
@@ -147,7 +209,11 @@ def main(argv=None):
     result = run_original_checks()
     if result:
         return result
+    if args.command == "reprint-demo":
+        reprint_demo()
+        return 0
     fixture_smoke()
+    reprint_demo()
     return 0
 
 

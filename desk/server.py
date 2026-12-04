@@ -22,6 +22,13 @@ from press.receipts import lookup_receipt
 from proof.catalog import get_plate, register_plate
 from proof.pairing import approve_pair
 from proof.retirement import retire_plate
+from reprint import groups as reprint_groups
+from reprint import outside as outside_desk
+from reprint.state import ReprintInFlight
+from reprint.validation import (ReprintInputError, require_grant, require_paper_ids,
+                                require_screens, require_screen_ids, require_text as require_reprint_text)
+from desk.reprint_pages import (render_inside_group_page, render_reprints_home,
+                                render_outside_group_page)
 
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -38,6 +45,9 @@ def initialize_store(database):
     with closing(connect_store(database)) as db:
         db.execute('PRAGMA journal_mode = WAL').fetchone()
         db.executescript((_ROOT / 'schema.sql').read_text(encoding='utf-8'))
+        columns = {row['name'] for row in db.execute('PRAGMA table_info(imprints)')}
+        if 'screen_id' not in columns:
+            db.execute('ALTER TABLE imprints ADD COLUMN screen_id TEXT')
 
 
 def load_example_shift(database) -> bool:
@@ -134,6 +144,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             return
         except (InputError, UnicodeError) as error:
             self._error(is_api, 400, str(error))
+        except ReprintInputError as error:
+            self._error(is_api, 400, str(error))
         except KeyError as error:
             self._error(is_api, 404, str(error.args[0]))
         except ValueError as error:
@@ -197,11 +209,131 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     self._html(201, _acceptance_page(report))
             case 'GET', ('acceptances', number):
                 self._html(200, _acceptance_page(read_acceptance(db, number)))
+            case 'GET', ('reprints',):
+                self._html(200, render_reprints_home(db))
+            case 'POST', ('reprints',):
+                fields = _fields(self._body('application/x-www-form-urlencoded'))
+                paper_ids = self._parse_paper_id_list(fields.get('paper_ids', ''))
+                screens = self._parse_screen_list(fields.get('screens', ''))
+                operation_id = fields.get('operation_id', '')
+                outside_paper_id = fields.get('outside_paper_id', '')
+                if not operation_id.strip() or not outside_paper_id.strip():
+                    raise InputError('操作号与外桌原纸不能为空')
+                status, _code = reprint_groups.open_group(
+                    db, self.server.reprint_in_flight, operation_id, paper_ids,
+                    outside_paper_id, screens)
+                self._html(*self._reprint_html_page(db, status['group_id']))
+            case 'POST', ('reprints', 'load'):
+                fields = _fields(self._body('application/x-www-form-urlencoded'))
+                try:
+                    grant = json.loads(fields.get('grant', ''))
+                    if not isinstance(grant, dict):
+                        raise InputError('领件须为 JSON 对象')
+                    operation_id = fields.get('operation_id', '')
+                    if not operation_id.strip():
+                        raise InputError('装单操作号不能为空')
+                except json.JSONDecodeError as error:
+                    raise InputError(f'领件 JSON 无效：{error}') from error
+                try:
+                    status, _code = outside_desk.load_grant(
+                        db, self.server.reprint_in_flight, operation_id, grant)
+                except (ValueError, KeyError) as error:
+                    self._html(409, render_reprints_home(db, str(error)))
+                    return
+                self._html(*self._reprint_html_page(db, status['group_id']))
+            case 'GET', ('reprints', group):
+                self._html(*self._reprint_html_page(db, group))
+            case 'POST', ('reprints', group, 'press'):
+                fields = _fields(self._body('application/x-www-form-urlencoded'))
+                operation_id = fields.get('operation_id', '')
+                paper_id = fields.get('paper_id', '')
+                screen_id = fields.get('screen_id', '')
+                if not operation_id.strip() or not paper_id.strip() or not screen_id.strip():
+                    raise InputError('实压须含操作号、原纸号与实物号')
+                try:
+                    self._reprint_press(
+                        db, self.server.reprint_in_flight, group, operation_id, paper_id, screen_id)
+                except ValueError as error:
+                    self._html(*self._reprint_html_page(db, group, str(error), 409))
+                    return
+                self._html(*self._reprint_html_page(db, group))
+            case 'POST', ('reprints', group, 'receive'):
+                fields = _fields(self._body('application/x-www-form-urlencoded'))
+                try:
+                    receipt = json.loads(fields.get('receipt', ''))
+                except json.JSONDecodeError as error:
+                    raise InputError('外桌回件须为 receipt JSON') from error
+                operation_id = fields.get('operation_id', '')
+                if not operation_id.strip():
+                    raise InputError('核回操作号不能为空')
+                try:
+                    reprint_groups.receive_outside_receipt(
+                        db, self.server.reprint_in_flight, group, operation_id, receipt)
+                except ValueError as error:
+                    self._html(*self._reprint_html_page(db, group, str(error), 409))
+                    return
+                self._html(*self._reprint_html_page(db, group))
+            case 'POST', ('reprints', group, 'return'):
+                fields = _fields(self._body('application/x-www-form-urlencoded'))
+                operation_id = fields.get('operation_id', '')
+                if not operation_id.strip():
+                    raise InputError('点收操作号不能为空')
+                raw = fields.get('screen_ids', '')
+                screen_ids = [item.strip() for item in raw.split(',') if item.strip()]
+                try:
+                    reprint_groups.return_screens(
+                        db, self.server.reprint_in_flight, group, operation_id, screen_ids)
+                except ValueError as error:
+                    self._html(*self._reprint_html_page(db, group, str(error), 409))
+                    return
+                self._html(*self._reprint_html_page(db, group))
+            case 'GET', ('reprints', group, 'operations'):
+                query_fields = _fields(query)
+                operation = query_fields.get('operation_id', '')
+                if not operation.strip():
+                    raise InputError('查回须提供操作号')
+                code, status = self._reprint_lookup(
+                    db, self.server.reprint_in_flight, group, operation)
+                self._json(code, status)
             case _:
                 raise KeyError('工作台入口未找到')
 
+    def _reprint_html_page(self, db, group, notice='', status_code=200):
+        inside_row = db.execute(
+            'SELECT 1 FROM reprint_groups WHERE group_id = ?', (group,)).fetchone()
+        if inside_row is not None:
+            return render_inside_group_page(db, group, notice, status_code)
+        return render_outside_group_page(db, group, notice, status_code)
+
+    @staticmethod
+    def _parse_paper_id_list(raw):
+        papers = [item.strip() for item in raw.split(',') if item.strip()]
+        if len(papers) != 3 or len(set(papers)) != 3:
+            raise InputError('paper_ids 须为恰含三个不同原纸号的列表')
+        if any(item in ('.', '..') for item in papers):
+            raise InputError('原纸号无效')
+        return papers
+
+    @staticmethod
+    def _parse_screen_list(raw):
+        screens = []
+        seen = set()
+        for chunk in (item.strip() for item in raw.split(',') if item.strip()):
+            parts = chunk.split(':', 1)
+            if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
+                raise InputError('网版须按 screen_id:plate_id 填写')
+            screen_id, plate_id = parts[0].strip(), parts[1].strip()
+            if screen_id in seen:
+                raise InputError(f'实物号重复：{screen_id}')
+            seen.add(screen_id)
+            screens.append({'screen_id': screen_id, 'plate_id': plate_id})
+        if not screens:
+            raise InputError('至少登记一件小网版实物')
+        return screens
+
     def _api(self, db, method, parts):
         active = self.server.in_flight
+        reprint_active = self.server.reprint_in_flight
         match method, parts:
             case 'GET', ('plates', plate):
                 return 200, get_plate(db, plate).as_dict()
@@ -214,6 +346,53 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 return 200, {'paper_id': paper, 'imprints': [record.as_dict() for record in read_imprints(db, paper)]}
             case 'GET', ('acceptances', number):
                 return 200, read_acceptance(db, number).as_dict()
+            case 'GET', ('reprints',):
+                return 200, self._reprint_index(db)
+            case 'POST', ('reprints',):
+                payload = self._read_json()
+                operation_id = require_reprint_text(payload, 'operation_id')
+                request = {'operation_id': operation_id,
+                           'paper_ids': require_paper_ids(payload),
+                           'outside_paper_id': require_reprint_text(payload, 'outside_paper_id'),
+                           'screens': require_screens(payload)}
+                response, code = reprint_groups.open_group(
+                    db, reprint_active, operation_id, request['paper_ids'],
+                    request['outside_paper_id'], request['screens'])
+                return code, response
+            case 'POST', ('reprints', 'load'):
+                payload = self._read_json()
+                grant = require_grant(payload)
+                operation_id = require_reprint_text(payload, 'operation_id')
+                response, code = outside_desk.load_grant(db, reprint_active, operation_id, grant)
+                return code, response
+            case 'GET', ('reprints', group):
+                return 200, self._reprint_group_status(db, group)
+            case 'POST', ('reprints', group, 'press'):
+                payload = self._read_json()
+                response, code = self._reprint_press(
+                    db, reprint_active, group,
+                    require_reprint_text(payload, 'operation_id'),
+                    require_reprint_text(payload, 'paper_id'),
+                    require_reprint_text(payload, 'screen_id'))
+                return code, response
+            case 'POST', ('reprints', group, 'receive'):
+                payload = self._read_json()
+                receipt = payload.get('receipt')
+                if not isinstance(receipt, dict):
+                    raise ReprintInputError('receive 须提交外桌回件 receipt 对象')
+                response, code = reprint_groups.receive_outside_receipt(
+                    db, reprint_active, group,
+                    require_reprint_text(payload, 'operation_id'), receipt)
+                return code, response
+            case 'POST', ('reprints', group, 'return'):
+                payload = self._read_json()
+                response, code = reprint_groups.return_screens(
+                    db, reprint_active, group,
+                    require_reprint_text(payload, 'operation_id'),
+                    require_screen_ids(payload))
+                return code, response
+            case 'GET', ('reprints', group, 'operations', operation):
+                return self._reprint_lookup(db, reprint_active, group, operation)
             case 'POST', ('imprints',):
                 payload = self._read_json()
                 try:
@@ -235,6 +414,36 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     return self._catalog_or_jobs(db, parts, payload)
             case _:
                 raise KeyError('业务接口未找到')
+
+    def _reprint_index(self, db):
+        inside = [row['group_id'] for row in db.execute(
+            'SELECT group_id FROM reprint_groups ORDER BY group_id')]
+        outside = [row['group_id'] for row in db.execute(
+            'SELECT group_id FROM outside_groups ORDER BY group_id')]
+        return {'inside_group_ids': inside, 'outside_group_ids': outside}
+
+    def _reprint_group_status(self, db, group):
+        inside_row = db.execute(
+            'SELECT 1 FROM reprint_groups WHERE group_id = ?', (group,)).fetchone()
+        if inside_row is not None:
+            return reprint_groups.get_group_status(db, group)
+        return outside_desk.get_status(db, group)
+
+    def _reprint_press(self, db, reprint_active, group, operation_id, paper_id, screen_id):
+        inside_row = db.execute(
+            'SELECT 1 FROM reprint_groups WHERE group_id = ?', (group,)).fetchone()
+        if inside_row is not None:
+            return reprint_groups.inside_press(
+                db, reprint_active, group, operation_id, paper_id, screen_id)
+        return outside_desk.press(
+            db, reprint_active, group, operation_id, paper_id, screen_id)
+
+    def _reprint_lookup(self, db, reprint_active, group, operation):
+        inside_row = db.execute(
+            'SELECT 1 FROM reprint_groups WHERE group_id = ?', (group,)).fetchone()
+        if inside_row is not None:
+            return reprint_groups.lookup_operation(db, reprint_active, group, operation)
+        return outside_desk.lookup_operation(db, reprint_active, group, operation)
 
     def _catalog_or_jobs(self, db, parts, payload):
         match parts:
@@ -287,6 +496,7 @@ class WorkbenchServer(ThreadingHTTPServer):
     def __init__(self, host, port, database):
         self.database = database
         self.in_flight = InFlightOperations()
+        self.reprint_in_flight = ReprintInFlight()
         super().__init__((host, port), WorkbenchHandler)
 
 
